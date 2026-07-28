@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 import matplotlib as mpl
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
@@ -90,9 +91,11 @@ def new_figure(
         Figure size in inches.
     nrows, ncols:
         Subplot grid shape. With ``1 x 1`` the second return value is a single
-        ``Axes``; otherwise it is the usual NumPy array of axes.
+        ``Axes``; otherwise it is the usual NumPy array of axes. Passing
+        ``squeeze=False`` always yields an array, including for ``1 x 1``.
     title:
-        Optional suptitle (for grids) or axes title (for a single plot).
+        Applied as an axes title when the grid collapsed to a single ``Axes``, and
+        as a figure suptitle whenever an array of axes came back.
     **subplot_kwargs:
         Forwarded to :meth:`matplotlib.figure.Figure.subplots`.
 
@@ -107,8 +110,11 @@ def new_figure(
         FigureCanvasAgg(fig)  # attach a canvas so the figure can render standalone
         axes = fig.subplots(nrows, ncols, **subplot_kwargs)  # type: ignore[arg-type]
         if title:
-            if nrows == 1 and ncols == 1:
-                axes.set_title(title)  # type: ignore[union-attr]
+            # Ask the object what it is rather than inferring from the grid shape:
+            # ``squeeze=False`` makes even a 1x1 grid return an array, so a
+            # shape-based test would call ``set_title`` on an ndarray.
+            if isinstance(axes, Axes):
+                axes.set_title(title)
             else:
                 fig.suptitle(title, ha="left", x=0.01)
     return fig, axes

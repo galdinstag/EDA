@@ -420,6 +420,15 @@ class MRNAConfig(ConfigBase):
     orientation: Literal["auto", "samples_x_genes", "genes_x_samples"] = "auto"
     """Input layout. ``auto`` infers it and raises on genuine ambiguity."""
 
+    duplicate_genes: Literal["auto", "sum", "mean", "first", "error"] = "auto"
+    """How to collapse repeated gene labels.
+
+    Microarray platforms map many probes to one symbol, so duplicate labels are the
+    norm rather than a defect. ``auto`` sums raw counts and averages anything already
+    normalised -- summing a log-scale value is meaningless, and averaging counts throws
+    away depth. See :meth:`~edapipe.mrna.expression.ExpressionMatrix.collapse_duplicate_genes`.
+    """
+
     normalization: Normalization = "log1p_cpm"
     """Transform applied before the downstream structure analyses."""
 

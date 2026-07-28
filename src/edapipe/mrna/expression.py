@@ -32,11 +32,18 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from edapipe.config import SchemaConfig
     from edapipe.core.dataset import Dataset
 
-__all__ = ["ExpressionMatrix", "Orientation", "detect_orientation", "load_housekeeping_genes"]
+__all__ = [
+    "DuplicatePolicy",
+    "ExpressionMatrix",
+    "Orientation",
+    "detect_orientation",
+    "load_housekeeping_genes",
+]
 
 logger = logging.getLogger(__name__)
 
 Orientation = Literal["samples_x_genes", "genes_x_samples"]
+DuplicatePolicy = Literal["auto", "sum", "mean", "first", "error"]
 
 _STRICT_GENE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^ENS[A-Z]*G\d{6,}(\.\d+)?$", re.IGNORECASE),  # Ensembl gene
@@ -216,6 +223,9 @@ class ExpressionMatrix:
     is_counts:
         Whether the values are raw counts. Inferred from integrality when omitted --
         already-normalised input must not be normalised again.
+    duplicate_genes:
+        How to collapse repeated gene labels: ``"auto"`` (sum counts, average
+        normalised values), ``"sum"``, ``"mean"``, ``"first"``, or ``"error"``.
 
     Attributes
     ----------
@@ -236,16 +246,25 @@ class ExpressionMatrix:
     metadata: pd.DataFrame | None = None
     gene_lengths: pd.Series | None = None
     is_counts: bool | None = None
+    duplicate_genes: DuplicatePolicy = "auto"
 
     counts: pd.DataFrame = field(init=False)
     orientation_reason: str = field(init=False, default="")
     notes: list[str] = field(init=False, default_factory=list)
+    n_genes_collapsed: int = field(init=False, default=0)
+    """Gene labels that appeared more than once and were combined. 0 when unique."""
+    duplicate_aggregation: str = field(init=False, default="")
+    """The aggregation actually applied to duplicate genes: ``sum``, ``mean``, ``first``."""
 
     def __post_init__(self) -> None:
         if not isinstance(self.data, pd.DataFrame):
             raise TypeError(f"ExpressionMatrix needs a DataFrame, got {type(self.data).__name__}")
         if self.data.empty:
             raise SchemaError("the expression matrix is empty")
+
+        # Before orientation detection, not after: the metadata index is rule 1's
+        # evidence, and a covariates x samples table supplies none until it is righted.
+        self._orient_metadata()
 
         housekeeping = load_housekeeping_genes()
         if self.orientation == "auto":
@@ -269,8 +288,13 @@ class ExpressionMatrix:
         )
 
         self._coerce_numeric()
+        # Integrality has to be judged before collapsing: summing duplicate probes
+        # would keep values integral, but averaging them would not, so deciding
+        # afterwards could misread a microarray as counts or vice versa.
         if self.is_counts is None:
             self.is_counts = self._looks_like_counts()
+        self._check_sample_labels()
+        self.collapse_duplicate_genes()
         self._align_metadata()
 
     # -- Construction helpers -------------------------------------------------
@@ -282,7 +306,15 @@ class ExpressionMatrix:
         because one row held a header fragment or an ``NA`` string. Coercing here,
         once, keeps every downstream reduction on a fast path.
         """
-        non_numeric = [c for c in self.counts.columns if not pd.api.types.is_numeric_dtype(self.counts[c])]
+        # Read dtypes positionally rather than looking each column up by label:
+        # duplicate gene labels (routine on microarrays) make ``self.counts[label]``
+        # return a DataFrame, which is never a numeric dtype, so a label-based check
+        # would report every duplicated gene as unparseable.
+        non_numeric = [
+            column
+            for column, dtype in zip(self.counts.columns, self.counts.dtypes, strict=True)
+            if not pd.api.types.is_numeric_dtype(dtype)
+        ]
         if non_numeric:
             self.notes.append(
                 f"{len(non_numeric)} gene column(s) were not numeric and were coerced; "
@@ -309,6 +341,167 @@ class ExpressionMatrix:
         if not integral:
             return False
         return bool(finite.max() > 50)
+
+    def _check_sample_labels(self) -> None:
+        """Raise on repeated sample labels rather than collapsing them.
+
+        Duplicate *gene* labels have a defensible fix -- multiple probes measure one
+        gene, so they combine. Duplicate *sample* labels do not: two columns with the
+        same name are either two real samples whose identity was lost or the same
+        sample counted twice, and averaging them would silently fabricate a replicate.
+        """
+        duplicated = self.counts.index.duplicated()
+        if not duplicated.any():
+            return
+        examples = ", ".join(str(s) for s in self.counts.index[duplicated].unique()[:5])
+        raise SchemaError(
+            f"{int(duplicated.sum())} repeated sample label(s) on the "
+            f"{'column' if self.orientation == 'genes_x_samples' else 'row'} axis "
+            f"(e.g. {examples}). Unlike duplicate genes these cannot be combined -- "
+            f"they are either distinct samples that lost their identity or one sample "
+            f"counted twice. Make the sample labels unique before analysing."
+        )
+
+    def collapse_duplicate_genes(self) -> None:
+        """Combine columns that share a gene label, so the gene axis is unique.
+
+        Microarray annotations routinely map several probes to one symbol, and a
+        summarised RNA-seq table can repeat a symbol across transcript rows. Downstream
+        analyses index results *by gene*, and pandas refuses to reindex a duplicated
+        axis -- so left alone this surfaces much later as
+        ``cannot reindex on an axis with duplicate labels``, several steps away from the
+        cause.
+
+        The aggregation follows the measurement, not a preference:
+
+        * **Counts sum.** Two probes for one gene captured two portions of its reads;
+          the gene's depth is their total. Averaging would halve it and distort every
+          library-size and CPM figure downstream.
+        * **Normalised values average.** CPM, TPM, log-scale and microarray intensities
+          are already per-unit quantities. Summing them would make a gene's expression
+          depend on how many probes the platform happened to carry.
+
+        Missing values are skipped when averaging, so a probe that failed in one sample
+        does not drag that gene's mean toward zero.
+        """
+        duplicated = self.counts.columns.duplicated()
+        if not duplicated.any():
+            return
+
+        n_extra = int(duplicated.sum())
+        n_genes_affected = int(self.counts.columns[duplicated].nunique())
+        policy = self.duplicate_genes
+
+        if policy == "error":
+            examples = ", ".join(str(g) for g in self.counts.columns[duplicated].unique()[:5])
+            raise SchemaError(
+                f"{n_genes_affected} gene label(s) appear more than once "
+                f"({n_extra} extra column(s); e.g. {examples}). Set "
+                f"mrna.duplicate_genes to 'auto', 'sum', 'mean', or 'first' to combine "
+                f"them."
+            )
+
+        how = ("sum" if self.is_counts else "mean") if policy == "auto" else policy
+
+        # sort=False preserves first-appearance gene order, so the report's gene
+        # ordering does not silently change from alphabetising the axis.
+        grouped = self.counts.T.groupby(level=0, sort=False)
+        if how == "sum":
+            # min_count=1 keeps an all-missing gene missing instead of turning it into
+            # a real zero, which is what a plain sum would do.
+            collapsed = grouped.sum(min_count=1)
+        elif how == "mean":
+            collapsed = grouped.mean()
+        else:  # "first"
+            collapsed = grouped.first()
+        self.counts = collapsed.T.astype(np.float32)
+
+        reason = (
+            "raw counts" if how == "sum" and policy == "auto"
+            else "already-normalised values" if how == "mean" and policy == "auto"
+            else f"mrna.duplicate_genes={policy!r}"
+        )
+        note = (
+            f"{n_genes_affected:,} gene label(s) appeared more than once "
+            f"({n_extra:,} extra column(s)); duplicates were combined by {how} "
+            f"({reason}), leaving {self.counts.shape[1]:,} unique genes"
+        )
+        self.notes.append(note)
+        self.n_genes_collapsed = n_genes_affected
+        self.duplicate_aggregation = how
+        logger.info("collapsed duplicate gene labels: %s", note)
+        self.__dict__.pop("values", None)  # invalidate the cached_property
+
+    def _orient_metadata(self) -> None:
+        """Transpose the metadata when it is supplied as covariates x samples.
+
+        The sample-metadata contract is rows-are-samples, but GEO-style annotation
+        tables are commonly distributed the other way up, one row per characteristic.
+        Alignment then finds nothing in common with the sample axis and the covariate
+        analysis quietly disappears -- the same failure mode
+        :func:`detect_orientation` exists to prevent for the matrix itself.
+
+        Deciding which metadata axis holds the samples cannot wait for the matrix
+        orientation to be resolved, because the metadata index is *evidence* for that
+        decision. So both metadata axes are compared against the matrix's labels
+        combined: whichever metadata axis overlaps them is the sample axis, whatever
+        layout the matrix turns out to be in.
+        """
+        if self.metadata is None or self.metadata.empty:
+            return
+
+        matrix_labels = set(self.data.index) | set(self.data.columns)
+        if not matrix_labels:
+            return
+
+        def overlap(labels: pd.Index) -> float:
+            unique = labels.unique()
+            if not len(unique):
+                return 0.0
+            return sum(label in matrix_labels for label in unique) / len(unique)
+
+        row_overlap = overlap(self.metadata.index)
+        col_overlap = overlap(self.metadata.columns)
+
+        # Ties keep the documented layout: only clear evidence justifies transposing.
+        if col_overlap < 0.5 or col_overlap <= row_overlap:
+            return
+
+        self.metadata = self.metadata.T
+        self._restore_metadata_dtypes()
+        self.notes.append(
+            f"sample metadata was supplied as covariates x samples "
+            f"({col_overlap:.0%} of its column labels match the matrix sample labels, "
+            f"against {row_overlap:.0%} of its row labels) and was transposed to the "
+            f"expected samples x covariates layout"
+        )
+        logger.info(
+            "transposed sample metadata to samples x covariates: %d samples x %d covariates",
+            *self.metadata.shape,
+        )
+
+    def _restore_metadata_dtypes(self) -> None:
+        """Recover per-covariate dtypes after transposing the metadata.
+
+        A covariates x samples table is read column-by-column, so every sample column
+        mixes an age with a diagnosis string and lands as ``object``. Transposing
+        preserves that dtype, which would leave a numeric covariate looking categorical
+        and silently downgrade its covariate test. Each column is re-parsed
+        individually, and a column is only converted when *every* non-missing entry
+        parses -- otherwise a mostly-numeric categorical would lose its labels to NaN.
+        """
+        if self.metadata is None:
+            return
+        converted = {}
+        for column in self.metadata.columns:
+            series = self.metadata[column]
+            if not pd.api.types.is_object_dtype(series):
+                continue
+            numeric = pd.to_numeric(series, errors="coerce")
+            if numeric.notna().sum() == series.notna().sum():
+                converted[column] = numeric
+        for column, series in converted.items():
+            self.metadata[column] = series
 
     def _align_metadata(self) -> None:
         """Reindex metadata onto the sample axis, warning about partial coverage."""
@@ -399,6 +592,9 @@ class ExpressionMatrix:
         subset.metadata = self.metadata
         subset.gene_lengths = self.gene_lengths
         subset.is_counts = self.is_counts
+        subset.duplicate_genes = self.duplicate_genes
+        subset.n_genes_collapsed = self.n_genes_collapsed
+        subset.duplicate_aggregation = self.duplicate_aggregation
         subset.counts = self.counts[genes]
         subset.notes = list(self.notes)
         return subset

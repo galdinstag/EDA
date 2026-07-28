@@ -10,11 +10,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.axes import Axes
 
 import edapipe
 from edapipe import EDAReport
 from edapipe.config import EDAConfig, PlottingConfig
 from edapipe.plotting.capture import FigureBudget, encode_figure, new_figure
+from edapipe.plotting.mrna_plots import plot_embedding_scatter
 from edapipe.report.renderer import slugify
 
 SRC = Path(edapipe.__file__).parent
@@ -108,6 +110,43 @@ def test_hostile_cell_values_are_escaped():
 def test_slugify_always_yields_a_usable_anchor(value, expected):
     """Anchors go into HTML ids, so they must never be empty or contain markup."""
     assert slugify(value) == expected
+
+
+# --- Figure construction ------------------------------------------------------
+
+
+def test_title_placement_follows_what_subplots_returned():
+    """`squeeze=False` yields an array even at 1x1, which has no `set_title`.
+
+    Deciding from ``nrows``/``ncols`` instead of the returned object made a
+    single-panel caller crash with ``'numpy.ndarray' object has no attribute
+    'set_title'`` -- and only when the panel count happened to collapse to one.
+    """
+    # A single Axes carries the title itself. The theme puts titles on the left,
+    # so that is the slot to read.
+    fig, ax = new_figure(4, 3, title="single")
+    assert isinstance(ax, Axes)
+    assert ax.get_title(loc="left") == "single"
+    assert fig._suptitle is None
+
+    # A grid gets a suptitle instead, whatever its shape.
+    for ncols, kwargs in ((3, {}), (1, {"squeeze": False}), (3, {"squeeze": False})):
+        fig, axes = new_figure(8, 3, ncols=ncols, title="grid", **kwargs)
+        assert not isinstance(axes, Axes), f"expected an array for ncols={ncols} {kwargs}"
+        assert fig._suptitle.get_text() == "grid"
+        assert np.asarray(axes).size == ncols
+
+
+def test_single_panel_embedding_scatter_renders(counts):
+    """Metadata with no low-cardinality column collapses the grid to one panel."""
+    frame, _, _ = counts
+    coordinates = np.asarray(frame.iloc[:2, :].to_numpy(dtype=float).T[:, :2])
+
+    # No metadata at all is the case that produced a 1x1 grid under squeeze=False.
+    assert plot_embedding_scatter(coordinates, None, title="Embedding") is not None
+    # A column with one level is skipped too, leaving the same single-panel path.
+    constant = pd.DataFrame({"batch": ["a"] * len(coordinates)})
+    assert plot_embedding_scatter(coordinates, constant, title="Embedding") is not None
 
 
 # --- Figure budgeting ---------------------------------------------------------

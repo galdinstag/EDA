@@ -93,6 +93,142 @@ def test_prenormalised_input_is_detected_and_left_alone():
     assert ExpressionMatrix(frame).is_counts is False
 
 
+# --- Duplicate gene labels -----------------------------------------------------
+
+
+def _duplicated_frame(values: np.ndarray) -> pd.DataFrame:
+    """A samples x genes frame whose first gene is measured by two probes."""
+    return pd.DataFrame(
+        values,
+        index=[f"GSM{i}" for i in range(values.shape[0])],
+        columns=["ENSG00000000001", "ENSG00000000001", "ENSG00000000002"],
+    )
+
+
+def test_duplicate_counts_are_summed_not_averaged():
+    """Two probes captured two portions of one gene's reads; depth is their total."""
+    frame = _duplicated_frame(np.array([[10, 20, 100], [30, 40, 200]]))
+    matrix = ExpressionMatrix(frame, orientation="samples_x_genes")
+
+    assert matrix.is_counts is True
+    assert not matrix.counts.columns.has_duplicates
+    assert matrix.counts["ENSG00000000001"].tolist() == [30.0, 70.0]
+    # The untouched gene must be carried through unchanged.
+    assert matrix.counts["ENSG00000000002"].tolist() == [100.0, 200.0]
+    assert matrix.duplicate_aggregation == "sum"
+
+
+def test_duplicate_normalised_values_are_averaged_not_summed():
+    """Summing intensities would make expression depend on the probe count."""
+    frame = _duplicated_frame(np.array([[10.5, 20.5, 1.0], [30.5, 40.5, 2.0]]))
+    matrix = ExpressionMatrix(frame, orientation="samples_x_genes")
+
+    assert matrix.is_counts is False
+    assert matrix.counts["ENSG00000000001"].tolist() == [15.5, 35.5]
+    assert matrix.duplicate_aggregation == "mean"
+
+
+def test_duplicate_collapse_preserves_first_appearance_gene_order():
+    """Alphabetising the gene axis would silently reorder every downstream table."""
+    frame = pd.DataFrame(
+        np.arange(8.5, 14.5).reshape(2, 3),
+        index=["GSM0", "GSM1"],
+        columns=["ZZZ1", "AAA1", "ZZZ1"],
+    )
+    matrix = ExpressionMatrix(frame, orientation="samples_x_genes")
+    assert list(matrix.counts.columns) == ["ZZZ1", "AAA1"]
+
+
+def test_averaging_duplicates_skips_missing_probes():
+    """A probe that failed in one sample must not drag the gene's mean toward zero."""
+    frame = _duplicated_frame(np.array([[10.0, np.nan, 1.5], [np.nan, np.nan, 2.5]]))
+    matrix = ExpressionMatrix(frame, orientation="samples_x_genes")
+
+    collapsed = matrix.counts["ENSG00000000001"]
+    assert collapsed.iloc[0] == 10.0, "the surviving probe should stand alone"
+    # All probes missing must stay missing rather than becoming a real zero.
+    assert np.isnan(collapsed.iloc[1])
+
+
+def test_duplicate_policy_is_configurable_and_can_refuse():
+    """The inferred rule is a default, not a decision taken away from the caller."""
+    frame = _duplicated_frame(np.array([[10.5, 20.5, 1.0], [30.5, 40.5, 2.0]]))
+    kwargs = {"orientation": "samples_x_genes"}
+
+    assert ExpressionMatrix(frame, duplicate_genes="sum", **kwargs).counts[
+        "ENSG00000000001"
+    ].tolist() == [31.0, 71.0]
+    assert ExpressionMatrix(frame, duplicate_genes="first", **kwargs).counts[
+        "ENSG00000000001"
+    ].tolist() == [10.5, 30.5]
+    with pytest.raises(SchemaError, match="appear more than once"):
+        ExpressionMatrix(frame, duplicate_genes="error", **kwargs)
+
+
+def test_duplicate_genes_are_disclosed_not_silently_combined():
+    """A 3-into-2 gene collapse changes what every later number means."""
+    frame = _duplicated_frame(np.array([[10.5, 20.5, 1.0], [30.5, 40.5, 2.0]]))
+    matrix = ExpressionMatrix(frame, orientation="samples_x_genes")
+
+    assert matrix.n_genes_collapsed == 1
+    assert any("more than once" in note for note in matrix.notes)
+    # The coercion note fires on a label lookup that duplicates break; it must not
+    # appear for data that was numeric all along.
+    assert not any("not numeric" in note for note in matrix.notes)
+
+
+def test_duplicate_sample_labels_raise_instead_of_being_combined():
+    """Averaging two same-named samples would fabricate a replicate."""
+    frame = pd.DataFrame(
+        np.array([[1.5, 2.5], [3.5, 4.5]]),
+        index=["GSM1", "GSM1"],
+        columns=["ENSG00000000001", "ENSG00000000002"],
+    )
+    with pytest.raises(SchemaError, match="repeated sample label"):
+        ExpressionMatrix(frame, orientation="samples_x_genes")
+
+
+# --- Metadata layout -----------------------------------------------------------
+
+
+def test_covariates_by_samples_metadata_is_transposed():
+    """GEO-style annotation tables arrive transposed; dropping them loses covariates."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(
+        rng.poisson(20, size=(300, 12)),
+        index=[f"ENSG{i:08d}" for i in range(300)],
+        columns=[f"GSM{i}" for i in range(12)],
+    )
+    # One row per characteristic, one column per sample -- and read from such a file
+    # every column mixes types, so the whole table lands as object dtype.
+    metadata = pd.DataFrame(
+        [[str(60 + i) for i in range(12)], ["M", "F"] * 6],
+        index=["Age", "Sex"],
+        columns=frame.columns,
+        dtype=object,
+    )
+
+    matrix = ExpressionMatrix(frame, metadata=metadata)
+
+    assert matrix.metadata is not None, "transposed metadata must not be dropped"
+    assert list(matrix.metadata.index) == list(frame.columns)
+    assert list(matrix.metadata.columns) == ["Age", "Sex"]
+    # A numeric covariate left as object would be tested as a categorical.
+    assert pd.api.types.is_numeric_dtype(matrix.metadata["Age"])
+    assert matrix.metadata["Age"].iloc[0] == 60
+    assert not pd.api.types.is_numeric_dtype(matrix.metadata["Sex"])
+    assert any("transposed" in note for note in matrix.notes)
+
+
+def test_samples_by_covariates_metadata_is_left_alone(counts):
+    """The documented layout must not be disturbed by the transpose heuristic."""
+    frame, metadata, _ = counts
+    matrix = ExpressionMatrix(frame, metadata=metadata)
+
+    assert list(matrix.metadata.columns) == list(metadata.columns)
+    assert not any("transposed" in note for note in matrix.notes)
+
+
 # --- Normalisation -------------------------------------------------------------
 
 

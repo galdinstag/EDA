@@ -62,6 +62,17 @@ class MRNAPreparation(BaseAnalyzer):
         matrix: ExpressionMatrix = ctx.require("expression_matrix")
         cfg = ctx.config.mrna
 
+        # How the input was read comes first. Orientation, duplicate-gene collapsing and
+        # metadata transposition all change what every later number means, so a reader
+        # who disagrees with one of those calls needs to see it here rather than infer
+        # it from a gene count that does not match their file.
+        result.note(
+            f"the matrix was read as {matrix.orientation.replace('_', ' ')} "
+            f"({matrix.orientation_reason})"
+        )
+        for note in matrix.notes:
+            result.note(note)
+
         if matrix.is_counts:
             filtered, stats = filter_low_expression(matrix.counts, cfg.min_count, cfg.min_samples)
             result.note(
@@ -124,6 +135,15 @@ class MRNAPreparation(BaseAnalyzer):
             f"{stats['n_genes_kept']:,} of {stats['n_genes_in']:,} genes passed the "
             f"detection filter and were carried into every later analysis",
         )
+
+        if matrix.n_genes_collapsed:
+            result.add_finding(
+                "info",
+                f"{matrix.n_genes_collapsed:,} gene label(s) were measured by more than "
+                f"one row and were combined by {matrix.duplicate_aggregation} before "
+                f"analysis; per-gene values are therefore across-probe "
+                f"{matrix.duplicate_aggregation}s, not single measurements",
+            )
 
         # Published for the downstream steps, which declare these as requirements.
         result.artifacts["normalised"] = normalised
@@ -193,6 +213,7 @@ class MRNAReport:
             orientation=resolved,  # type: ignore[arg-type]
             metadata=metadata,
             gene_lengths=gene_lengths,
+            duplicate_genes=self.config.mrna.duplicate_genes,
         )
         self.dataset = self.matrix.to_dataset(name=name, schema_config=self.config.schema)
 

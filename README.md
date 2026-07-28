@@ -61,7 +61,7 @@ uv run edapipe demo --kind mrna -o demo-mrna.html
 
 | Section | Answers |
 |---|---|
-| **Filtering & normalisation** | What the detection filter removed; CPM/TPM/log2 transform actually applied |
+| **Filtering & normalisation** | How the matrix was read; whether duplicate gene labels were collapsed and how; what the detection filter removed; CPM/TPM/log2 transform actually applied |
 | **Expression QC** | Library size, genes detected, zero fraction, top-expressed genes, mean-variance (overdispersion) trend |
 | **Gene structure** | Highly variable genes; housekeeping-gene stability as a normalisation control; co-expression modules with eigengenes and module-trait correlations |
 | **Sample QC** | Sample-sample correlation, PCA, UMAP/t-SNE, outlying samples |
@@ -106,7 +106,19 @@ reported.
 samples × genes both occur in the wild and a wrong guess produces a plausible,
 meaningless report. `ExpressionMatrix` weighs metadata overlap, then identifier
 patterns, then housekeeping-gene overlap, then shape — and raises `SchemaError` when
-none of it decides.
+none of it decides. Metadata supplied as covariates × samples — the usual GEO
+layout — is detected the same way and transposed, because the alternative is an
+empty covariate section rather than an error.
+
+**Duplicate gene labels are aggregated by measurement type.** Microarray platforms map
+many probes to one symbol, so repeated labels are normal input, not corruption. Raw
+counts **sum** — two probes captured two portions of one gene's reads, and averaging
+would halve its depth. Anything already normalised **averages** — CPM, TPM, log-scale
+and intensities are per-unit quantities, and summing them would make a gene's
+expression depend on how many probes the platform carried. `mrna.duplicate_genes`
+overrides the choice or refuses outright. Duplicate *sample* labels always raise:
+they are either distinct samples that lost their identity or one sample counted
+twice, and combining them would fabricate a replicate.
 
 ---
 
