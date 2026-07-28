@@ -1,0 +1,442 @@
+/* edapipe report stylesheet.
+ *
+ * Inlined into every report so the file stays self-contained. Colour roles mirror
+ * edapipe.plotting.theme, so figures and page chrome are one visual system.
+ *
+ * Light mode only, by design: the figures are static PNGs rendered against a light
+ * surface, and a dark page behind light images reads worse than a consistent light
+ * page. A real dark mode would need the figures re-rendered, not the CSS inverted.
+ */
+
+:root {
+  --surface: #fcfcfb;
+  --page: #f9f9f7;
+  --ink: #0b0b0b;
+  --ink-secondary: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.1);
+
+  --series-1: #2a78d6;
+  --good: #0ca30c;
+  --info: #2a78d6;
+  --warning: #fab219;
+  --serious: #ec835a;
+  --critical: #d03b3b;
+
+  --radius: 6px;
+  --sidebar-width: 232px;
+  --content-max: 1180px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Layout ---------- */
+
+.layout {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  gap: 2.5rem;
+  max-width: calc(var(--content-max) + var(--sidebar-width));
+  margin: 0 auto;
+  padding: 2rem 1.75rem 4rem;
+}
+
+.content { min-width: 0; }
+
+/* ---------- Sidebar / table of contents ---------- */
+
+.toc {
+  position: sticky;
+  top: 1.5rem;
+  align-self: start;
+  max-height: calc(100vh - 3rem);
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+.toc h2 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  margin: 0 0 0.6rem;
+  font-weight: 600;
+}
+
+.toc ol { list-style: none; margin: 0; padding: 0; }
+.toc li { margin: 0; }
+
+.toc a {
+  display: block;
+  padding: 0.3rem 0.6rem;
+  color: var(--ink-secondary);
+  text-decoration: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.toc a:hover { background: rgba(42, 120, 214, 0.07); color: var(--ink); }
+
+.toc a.active {
+  color: var(--series-1);
+  border-left-color: var(--series-1);
+  background: rgba(42, 120, 214, 0.07);
+  font-weight: 500;
+}
+
+.toc .step-failed::after {
+  content: "!";
+  float: right;
+  color: var(--critical);
+  font-weight: 700;
+}
+
+/* ---------- Header ---------- */
+
+.page-header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1.25rem;
+  margin-bottom: 1.75rem;
+}
+
+.page-header h1 {
+  margin: 0 0 0.35rem;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.page-header .subtitle { color: var(--ink-secondary); margin: 0; }
+
+.page-header .meta {
+  margin-top: 0.75rem;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+}
+
+.meta code {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--grid);
+  padding: 0.1rem 0.35rem;
+  border-radius: 3px;
+}
+
+/* ---------- Sections ---------- */
+
+.section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.5rem 1.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.section > h2 {
+  margin: 0 0 0.35rem;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.section-description {
+  color: var(--ink-secondary);
+  margin: 0 0 1.25rem;
+  max-width: 68ch;
+}
+
+.section.failed { border-left: 3px solid var(--critical); }
+
+h3 {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 1.75rem 0 0.75rem;
+}
+
+/* ---------- KPI cards ---------- */
+
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.kpi {
+  background: var(--page);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.9rem;
+}
+
+.kpi .label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+.kpi .value {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+/* ---------- Findings ---------- */
+
+.findings { list-style: none; margin: 0 0 1rem; padding: 0; }
+
+.finding {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius);
+  border-left: 3px solid var(--muted);
+  background: var(--page);
+  margin-bottom: 0.4rem;
+}
+
+/* The severity label is always present in text: colour never carries the meaning
+ * on its own, which keeps the report readable in greyscale and to a colour-blind
+ * reader. */
+.finding .tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  color: #fff;
+}
+
+.finding .message { color: var(--ink); }
+.finding .where {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.finding.critical { border-left-color: var(--critical); }
+.finding.critical .tag { background: var(--critical); }
+.finding.serious { border-left-color: var(--serious); }
+.finding.serious .tag { background: var(--serious); color: #3a1b0b; }
+.finding.warning { border-left-color: var(--warning); }
+.finding.warning .tag { background: var(--warning); color: #402d00; }
+.finding.info { border-left-color: var(--info); }
+.finding.info .tag { background: var(--info); }
+.finding.good { border-left-color: var(--good); }
+.finding.good .tag { background: var(--good); }
+
+.severity-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.pill {
+  font-size: 12px;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--page);
+}
+
+.pill .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 0.4rem;
+  vertical-align: baseline;
+}
+
+/* ---------- Figures ---------- */
+
+.figure { margin: 1.25rem 0; }
+
+.figure img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  border-radius: var(--radius);
+}
+
+.figure figcaption {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 0.5rem;
+  max-width: 74ch;
+}
+
+/* ---------- Tables ---------- */
+
+.table-block { margin: 1.25rem 0; }
+
+.table-caption {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-bottom: 0.5rem;
+  max-width: 74ch;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+table.data-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+table.data-table th,
+table.data-table td {
+  padding: 0.4rem 0.7rem;
+  text-align: right;
+  border-bottom: 1px solid var(--grid);
+  white-space: nowrap;
+}
+
+table.data-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--page);
+  color: var(--ink-secondary);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--axis);
+}
+
+/* The index column is a label, not a number: left-align it and let it breathe. */
+table.data-table tbody th {
+  text-align: left;
+  font-weight: 500;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: normal;
+  max-width: 260px;
+}
+
+table.data-table tbody tr:last-child td { border-bottom: none; }
+table.data-table tbody tr:hover { background: rgba(42, 120, 214, 0.045); }
+
+.truncation-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 0.4rem;
+  font-style: italic;
+}
+
+/* ---------- Notes ---------- */
+
+.notes {
+  margin: 1.25rem 0 0;
+  padding: 0.75rem 0.9rem;
+  background: var(--page);
+  border: 1px dashed var(--axis);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.notes h4 {
+  margin: 0 0 0.4rem;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.notes ul { margin: 0; padding-left: 1.1rem; }
+.notes li { margin-bottom: 0.2rem; }
+.notes pre {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  margin: 0.4rem 0 0;
+  color: var(--ink-secondary);
+}
+
+/* ---------- Appendix ---------- */
+
+.appendix { font-size: 12.5px; }
+.appendix .columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1.5rem;
+}
+.appendix table { border-collapse: collapse; width: 100%; }
+.appendix td {
+  padding: 0.22rem 0.5rem;
+  border-bottom: 1px solid var(--grid);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.appendix td:last-child { text-align: right; color: var(--ink-secondary); }
+
+.footer {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---------- Print ---------- */
+
+@media print {
+  :root { --page: #fff; --surface: #fff; }
+  body { font-size: 10.5pt; }
+  .layout { display: block; max-width: none; padding: 0; }
+  .toc { display: none; }
+  .section {
+    border: none;
+    border-top: 1px solid var(--axis);
+    border-radius: 0;
+    padding: 0.75rem 0;
+    break-inside: avoid-page;
+  }
+  .figure, .table-block, .finding { break-inside: avoid-page; }
+  .table-scroll { overflow: visible; }
+  table.data-table thead th { position: static; }
+  a { color: inherit; text-decoration: none; }
+}
+
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; gap: 1rem; }
+  .toc { position: static; max-height: none; }
+}

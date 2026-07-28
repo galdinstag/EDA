@@ -1,0 +1,68 @@
+{# One analysis section: KPI cards, findings, figures, tables, method notes.
+
+   Every artifact type is optional, so this template renders correctly for a step
+   that produced only a table as well as for one that produced twelve figures. #}
+<section class="section{% if section.failed %} failed{% endif %}" id="{{ section.anchor }}">
+  <h2>{{ section.title }}</h2>
+
+  {% if section.description %}
+    <p class="section-description">{{ section.description }}</p>
+  {% endif %}
+
+  {% if section.summary %}
+    <div class="kpi-row">
+      {% for label, value in section.summary.items() %}
+        <div class="kpi">
+          <span class="label">{{ label }}</span>
+          <span class="value">{{ value }}</span>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {% if section.findings %}
+    <ul class="findings">
+      {% for finding in section.findings %}
+        {% include "finding.html.j2" %}
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% for figure in section.figures %}
+    <figure class="figure" id="{{ figure.anchor }}">
+      <img src="data:image/png;base64,{{ figure.data }}" alt="{{ figure.caption or figure.name }}">
+      {% if figure.caption %}
+        <figcaption>{{ figure.caption }}</figcaption>
+      {% endif %}
+    </figure>
+  {% endfor %}
+
+  {% for table in section.tables %}
+    <div class="table-block" id="{{ section.anchor }}-{{ table.anchor }}">
+      {% if table.caption %}
+        <p class="table-caption">{{ table.caption }}</p>
+      {% endif %}
+      {# `table.html` is produced by pandas with escape=True, so its contents are
+         already safe; marking it here only permits the table markup itself. #}
+      <div class="table-scroll">{{ table.html | safe }}</div>
+      {% if table.truncation_note %}
+        <p class="truncation-note">{{ table.truncation_note }}</p>
+      {% endif %}
+    </div>
+  {% endfor %}
+
+  {% if section.notes %}
+    <div class="notes">
+      <h4>Method notes</h4>
+      <ul>
+        {% for note in section.notes %}
+          {% if "\n" in note %}
+            <li><pre>{{ note }}</pre></li>
+          {% else %}
+            <li>{{ note }}</li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+</section>

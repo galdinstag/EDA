@@ -1,0 +1,58 @@
+# Housekeeping gene panel (HGNC symbols).
+#
+# Genes conventionally treated as stably expressed across human tissues and
+# conditions. Drawn from the commonly cited qPCR reference sets (Eisenberg & Levanon,
+# Trends in Genetics 2013) plus the classical normalisation controls.
+#
+# Two uses in edapipe:
+#   1. Disambiguating expression-matrix orientation, by seeing which axis they land on.
+#   2. A negative control -- these genes should show low coefficient of variation
+#      across samples. If they do not, suspect normalisation, RNA degradation, or a
+#      batch effect before believing anything else in the report.
+#
+# One HGNC symbol per line. Override with MRNAConfig.housekeeping_genes.
+ACTB
+GAPDH
+TUBB
+B2M
+PPIA
+RPLP0
+RPL13A
+RPS18
+TBP
+HPRT1
+PGK1
+YWHAZ
+SDHA
+UBC
+POLR2A
+EEF1A1
+RPL19
+RPL27
+RPS29
+PSMB4
+CHMP2A
+EMC7
+GPI
+REEP5
+SNRPD3
+VCP
+VPS29
+C1orf43
+RAB7A
+GUSB
+TFRC
+IPO8
+PUM1
+MRPL19
+HMBS
+SF3A1
+RPL30
+RPL32
+RPS13
+RPL37A
+ATP5F1B
+COX4I1
+NDUFA9
+CASC3
+MTMR14

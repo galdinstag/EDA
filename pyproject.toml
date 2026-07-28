@@ -1,0 +1,91 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edapipe"
+description = "Exploratory data analysis pipeline: profiling, distributions, correlation structure, and mRNA-specific QC, rendered to a self-contained HTML report."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Gal" }]
+dynamic = ["version"]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy>=1.26,<3",
+    "pandas>=2.2,<3",
+    "scipy>=1.15,<2",
+    # 3.11 for `Axes.boxplot(orientation=)`, which replaced the deprecated `vert=`.
+    "matplotlib>=3.11,<4",
+    "seaborn>=0.13,<0.14",
+    "scikit-learn>=1.5,<2",
+    "statsmodels>=0.14,<0.15",
+    "jinja2>=3.1,<4",
+    "joblib>=1.4",
+    "threadpoolctl>=3.5",
+    "pyarrow>=16",
+]
+
+[project.optional-dependencies]
+umap = ["umap-learn>=0.5.6"]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+edapipe = "edapipe.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/example/edapipe"
+
+[tool.setuptools.dynamic]
+version = { attr = "edapipe.version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+edapipe = ["report/templates/*.j2", "report/templates/*.css", "mrna/data/*.tsv", "py.typed"]
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = ["slow: long-running benchmarks, deselect with -m 'not slow'"]
+filterwarnings = ["error::DeprecationWarning:edapipe.*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "NPY", "PD"]
+ignore = [
+    "E501",   # line length is handled by the formatter
+    "B008",   # dataclass field defaults via factory are checked by ruff separately
+    "C408",   # dict(a=1) reads better than a literal for keyword-shaped config bundles
+    "PD011",  # `.values` here is ExpressionMatrix.values, not the pandas accessor
+    "PD013",  # `.stack` is the correct call for building a pair list; `.melt` is not
+    "RUF001", # report text deliberately uses −, ×, and ≥ rather than ASCII lookalikes
+    "RUF002", # ...and the same applies inside docstrings
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B018"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"matplotlib.pyplot".msg = "Library code must not use pyplot (global state + backend issues). Use matplotlib.figure.Figure with FigureCanvasAgg; see edapipe.plotting.capture."
+"seaborn.clustermap".msg = "clustermap forces pyplot and recomputes its own linkage. Use edapipe.plotting.corr_plots.plot_correlation_heatmap."
+"seaborn.pairplot".msg = "pairplot forces pyplot and scales badly. Use edapipe.plotting.primitives.pair_grid."
+
+[tool.ruff.lint.isort]
+known-first-party = ["edapipe"]

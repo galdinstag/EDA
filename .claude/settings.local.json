@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir -p /home/gal/.local/bin)",
+      "Bash(mv /home/gal/snap/code/247/.local/bin/uv /home/gal/snap/code/247/.local/bin/uvx /home/gal/.local/bin/)",
+      "Bash(/home/gal/.local/bin/uv --version)",
+      "Bash(/home/gal/.local/bin/uvx --version)"
+    ]
+  }
+}

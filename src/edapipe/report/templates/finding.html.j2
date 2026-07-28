@@ -1,0 +1,11 @@
+{# A single finding. The severity is shown as a text tag as well as a colour, so
+   the meaning survives greyscale printing and colour-blind reading. #}
+<li class="finding {{ finding.severity }}">
+  <span class="tag">{{ finding.severity }}</span>
+  <span class="message">
+    {{ finding.message }}
+    {% if finding.column %}
+      <span class="where">[{{ finding.column }}]</span>
+    {% endif %}
+  </span>
+</li>
