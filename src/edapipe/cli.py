@@ -72,14 +72,18 @@ def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser, exposed separately so it can be tested."""
     parser = argparse.ArgumentParser(
         prog="edapipe",
-        description="Exploratory data analysis reports for tabular and mRNA expression data.",
+        description=(
+            "Exploratory data analysis reports for tabular data, mRNA expression "
+            "matrices, and H&E slide tile embeddings."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
             "  edapipe run data.csv -o report.html\n"
             "  edapipe run data.csv --set distributions.fit_max_columns=2000\n"
             "  edapipe mrna counts.tsv --metadata samples.csv -o mrna.html\n"
-            "  edapipe demo -o demo.html\n"
+            "  edapipe he tiles.parquet --metadata tiles.csv --scores-csv scores.csv\n"
+            "  edapipe demo --kind he -o demo-he.html\n"
         ),
     )
     parser.add_argument("--version", action="version", version=f"edapipe {__version__}")
@@ -128,9 +132,41 @@ def build_parser() -> argparse.ArgumentParser:
     mrna.add_argument("--sep", default=None, help="explicit delimiter for text files")
     add_common(mrna)
 
+    he = subparsers.add_parser("he", help="H&E slide tile-embedding QC report")
+    he.add_argument("input", help="tiles x features matrix (one row per tile)")
+    he.add_argument("--metadata", default=None, help="per-tile metadata table")
+    he.add_argument(
+        "--scores-csv",
+        default=None,
+        help="also write the full per-tile score table here; not written by default",
+    )
+    he.add_argument(
+        "--slide-column", default=None, help="metadata column holding the slide ID"
+    )
+    he.add_argument("--x-column", default=None, help="metadata column holding the tile x coordinate")
+    he.add_argument("--y-column", default=None, help="metadata column holding the tile y coordinate")
+    he.add_argument(
+        "--no-parse-ids",
+        action="store_true",
+        help="do not extract slide IDs or coordinates from the tile labels",
+    )
+    he.add_argument(
+        "--transform",
+        choices=["none", "l2", "standardize"],
+        default=None,
+        help="feature transform before analysis (default: none)",
+    )
+    he.add_argument(
+        "--include-generic",
+        action="store_true",
+        help="also run the generic analyses over the feature matrix",
+    )
+    he.add_argument("--sep", default=None, help="explicit delimiter for text files")
+    add_common(he)
+
     demo = subparsers.add_parser("demo", help="run against built-in synthetic data")
     demo.add_argument(
-        "--kind", choices=["tabular", "mrna"], default="tabular", help="which demo dataset"
+        "--kind", choices=["tabular", "mrna", "he"], default="tabular", help="which demo dataset"
     )
     add_common(demo)
 
@@ -181,9 +217,58 @@ def _run_mrna(args: argparse.Namespace, config: EDAConfig) -> Path:
     return report.run().save(output)
 
 
+def _run_he(args: argparse.Namespace, config: EDAConfig) -> Path:
+    """Handle the ``he`` subcommand."""
+    from edapipe.he.pipeline import HEReport
+    from edapipe.io.loaders import load_table
+
+    # Every flag is folded into the config rather than passed alongside it, so a flag
+    # and the equivalent --set reach the same field and the appendix records whichever
+    # was used.
+    overrides: dict[str, object] = {}
+    if args.slide_column:
+        overrides["he.slide_column"] = args.slide_column
+    if args.x_column and args.y_column:
+        overrides["he.coordinate_columns"] = (args.x_column, args.y_column)
+    elif args.x_column or args.y_column:
+        raise ValueError("--x-column and --y-column must be given together")
+    if args.no_parse_ids:
+        overrides["he.parse_ids"] = False
+    if args.transform:
+        overrides["he.feature_transform"] = args.transform
+    if overrides:
+        config = config.replace(**overrides)
+
+    features = load_table(args.input, index_col=0, sep=args.sep)
+    metadata = load_table(args.metadata, index_col=0) if args.metadata else None
+
+    output = Path(args.output or Path(args.input).with_suffix(".he.html"))
+    outcome = HEReport(
+        features,
+        metadata=metadata,
+        config=config,
+        name=Path(args.input).stem,
+        include_generic=args.include_generic,
+    ).run()
+
+    written = outcome.save(output)
+    if args.scores_csv:
+        # Printed here rather than returned: main() prints the report path, and both
+        # outputs should be reported in the same phrasing.
+        print(f"wrote {outcome.save_scores(args.scores_csv)}")
+    return written
+
+
 def _run_demo(args: argparse.Namespace, config: EDAConfig) -> Path:
     """Handle the ``demo`` subcommand."""
-    from edapipe.fixtures.synth import count_matrix, mixed_frame
+    from edapipe.fixtures.synth import count_matrix, mixed_frame, tile_features
+
+    if args.kind == "he":
+        from edapipe.he.pipeline import HEReport
+
+        features, metadata = tile_features()
+        output = Path(args.output or "edapipe-demo-he.html")
+        return HEReport(features, metadata=metadata, config=config).run().save(output)
 
     if args.kind == "mrna":
         from edapipe.mrna.pipeline import MRNAReport
@@ -214,7 +299,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = _resolve_config(args)
-        handler = {"run": _run_generic, "mrna": _run_mrna, "demo": _run_demo}[args.command]
+        handler = {
+            "run": _run_generic,
+            "mrna": _run_mrna,
+            "he": _run_he,
+            "demo": _run_demo,
+        }[args.command]
         output = handler(args, config)
     except EDAError as error:
         # Raised deliberately by the package: the message already says what to do.

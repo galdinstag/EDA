@@ -6,7 +6,14 @@ import pandas as pd
 import pytest
 
 from edapipe.config import EDAConfig
-from edapipe.fixtures.synth import CountMatrixTruth, MixedFrameTruth, count_matrix, mixed_frame
+from edapipe.fixtures.synth import (
+    CountMatrixTruth,
+    MixedFrameTruth,
+    TileFeaturesTruth,
+    count_matrix,
+    mixed_frame,
+    tile_features,
+)
 
 # Copy-on-write surfaces chained-assignment bugs as errors rather than silent no-ops.
 # It becomes the default in pandas 3; opting in now means the suite catches anything
@@ -24,6 +31,12 @@ def mixed() -> tuple[pd.DataFrame, MixedFrameTruth]:
 def counts() -> tuple[pd.DataFrame, pd.DataFrame, CountMatrixTruth]:
     """The synthetic count matrix, its metadata, and its ground truth."""
     return count_matrix(with_truth=True)  # type: ignore[return-value]
+
+
+@pytest.fixture(scope="session")
+def tiles() -> tuple[pd.DataFrame, pd.DataFrame, TileFeaturesTruth]:
+    """The synthetic H&E tile embedding, its metadata, and its ground truth."""
+    return tile_features(with_truth=True)  # type: ignore[return-value]
 
 
 @pytest.fixture

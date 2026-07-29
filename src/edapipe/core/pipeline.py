@@ -146,6 +146,79 @@ class PipelineResult:
         logger.info("wrote %s (%.1f MB)", destination, len(html.encode()) / 2**20)
         return destination
 
+    def save_scores(
+        self,
+        path: str | Path,
+        *,
+        key: str = "tile_scores",
+        float_format: str = "%.6g",
+    ) -> Path:
+        """Write a published per-observation score table to CSV.
+
+        The report is for reading; this is how the numbers leave the pipeline for a
+        downstream tool. Deliberately opt-in: an analysis run should not scatter data
+        files beside its report unless it was asked to.
+
+        Reads the *artifact* rather than the rendered table on purpose. Report tables
+        are truncated for display -- exporting the fifty rows a reader can see, out of
+        fifty thousand scored, would be the worst possible failure for a table whose
+        whole purpose is filtering a dataset.
+
+        Parameters
+        ----------
+        path:
+            Destination. Parent directories are created.
+        key:
+            Artifact holding the frame. Looked up bare, then as ``"<step>.<key>"``.
+        float_format:
+            Six significant figures keeps a 100,000-row table near 15 MB rather than 40,
+            and no score here is meaningful past that.
+
+        Returns
+        -------
+        pathlib.Path
+            The resolved output path, so calls can be chained or logged.
+
+        Raises
+        ------
+        AnalysisError
+            When no step published ``key``, naming the artifacts that do exist -- the
+            usual cause is a step that failed earlier in the same run.
+        """
+        from edapipe.core.errors import AnalysisError
+
+        frame = self.artifact(key)
+        if frame is None and self.context is not None:
+            suffix = f".{key}"
+            matches = [k for k in self.context.artifacts if k.endswith(suffix)]
+            if len(matches) == 1:
+                frame = self.context.artifacts[matches[0]]
+
+        if not isinstance(frame, pd.DataFrame):
+            available = sorted(self.context.artifacts) if self.context else []
+            raise AnalysisError(
+                "export",
+                f"no step published a {key!r} table"
+                + (f"; available artifacts: {available}" if available else "")
+                + (
+                    f". Step(s) {self.failed_steps} failed, which is the usual reason"
+                    if self.failed_steps
+                    else ""
+                ),
+            )
+
+        destination = Path(path).expanduser().resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(destination, float_format=float_format, index=True)
+        logger.info(
+            "wrote %s (%d rows x %d columns, %.1f MB)",
+            destination,
+            len(frame),
+            frame.shape[1],
+            destination.stat().st_size / 2**20,
+        )
+        return destination
+
     def summary(self) -> pd.DataFrame:
         """Return a one-row-per-step overview of what ran and what it found."""
         return pd.DataFrame(

@@ -36,6 +36,7 @@ __all__ = [
     "CorrelationConfig",
     "DistributionConfig",
     "EDAConfig",
+    "HEConfig",
     "MRNAConfig",
     "MissingnessConfig",
     "OutlierConfig",
@@ -476,6 +477,206 @@ class MRNAConfig(ConfigBase):
 
 
 @dataclass(frozen=True)
+class HEConfig(ConfigBase):
+    """H&E slide-tile options: an ``(n_tiles x n_features)`` embedding matrix.
+
+    The workload this is tuned for is tens of thousands of tiles described by a
+    few hundred deep-learning features, where the question is *which tiles are
+    artifacts* -- blur, pen marks, background, tissue folds. Two defaults carry most
+    of the weight and are explained where they are declared: ``n_components``, which
+    puts every detector in principal-component space, and ``embedding``, which is off
+    because the fallback is expensive.
+    """
+
+    # --- Input interpretation
+    slide_column: str | None = None
+    """Metadata column holding the slide ID. ``None`` auto-detects, then falls back to
+    treating every tile as belonging to one slide."""
+
+    coordinate_columns: tuple[str, ...] = ()
+    """``(x, y)`` metadata columns. Empty auto-detects, then tries the tile labels."""
+
+    parse_ids: bool = True
+    """Extract slide IDs and tile coordinates from the tile index strings when no
+    metadata column supplies them."""
+
+    duplicate_tiles: Literal["error", "first", "suffix"] = "error"
+    """Repeated tile IDs cannot be combined -- averaging two embeddings fabricates a
+    tile that was never imaged -- so the default refuses."""
+
+    feature_transform: Literal["l2", "none", "standardize"] = "none"
+    """Transform applied to the embedding before analysis.
+
+    ``none`` by default, on evidence: L2-normalising costs most of the detection power.
+    Artifact tiles differ from tissue in *magnitude* as well as direction -- background
+    and whitespace especially -- and projecting every tile onto the unit sphere throws
+    that away. Measured on the synthetic fixture, recall over planted artifacts falls
+    from 0.96 to 0.34, because distance-from-centre becomes constant by construction and
+    the Mahalanobis tail all but disappears.
+
+    Nothing is lost by leaving it off: ``knn_metric="cosine"`` already gives the
+    neighbour-based methods the scale-free comparison L2 was wanted for, while the
+    global methods keep the magnitude. ``tile_norm`` is reported either way."""
+
+    # --- Shared representation
+    n_components: int = 50
+    """Principal components every outlier detector operates in.
+
+    This is the load-bearing default. Working in PC space rather than the raw
+    embedding fixes four problems at once: Mahalanobis needs more observations than
+    dimensions, so 50 components make it usable from ~52 tiles instead of ~770;
+    distance-based methods lose contrast as dimensions accumulate; axis-parallel
+    isolation splits one dimension at a time and is nearly useless at several hundred;
+    and the working matrix shrinks by an order of magnitude."""
+
+    scale_features: bool = False
+    """Scale dimensions to unit variance before PCA. Off: embedding dimensions already
+    share a scale, and scaling promotes near-dead dimensions to equal influence."""
+
+    # --- Ensemble outlier detection
+    methods: tuple[str, ...] = ("centroid", "mahalanobis", "knn", "lof", "isolation")
+    """Detectors entering the consensus. Unknown names are reported and ignored.
+
+    Leave-one-out recall over the synthetic fixture's planted artifacts: all five 0.96;
+    without centroid 0.78; without Mahalanobis 0.78; without k-NN 0.79; without LOF 0.79;
+    without the isolation forest 0.96.
+
+    So four are load-bearing and the isolation forest is not. It stays in the default
+    because it is the only member that is not a distance -- it fails independently of the
+    rest, and may matter on data the fixture does not resemble -- but it is the first
+    thing to drop if runtime matters."""
+
+    n_neighbors: int = 20
+    """Neighbours for the k-NN distance and local outlier factor."""
+
+    knn_metric: Literal["cosine", "euclidean"] = "cosine"
+    """Distance for the neighbour-based methods. Cosine is the convention for
+    foundation-model embeddings and ignores magnitude."""
+
+    knn_max_reference_tiles: int = 200_000
+    """Above this, the neighbour index is fitted on a random reference subsample while
+    every tile is still queried against it."""
+
+    isolation_n_estimators: int = 200
+    """Trees in the isolation forest."""
+
+    isolation_contamination: float | Literal["auto"] = "auto"
+    """Expected outlier fraction. Only affects this method's own internal cutoff, which
+    the consensus deliberately does not use."""
+
+    mahalanobis_alpha: float = 0.001
+    """Chi-squared tail for the Mahalanobis reference line. A *reference*, not the flag
+    rule: tile embeddings are nowhere near multivariate normal, so this cutoff
+    over-flags and the decision comes from the consensus instead."""
+
+    extreme_modified_z: float = 3.0
+    """A method calls a tile extreme at this one-sided MAD-based cutoff on its own scores.
+
+    Adaptive on purpose, and not a fixed percentile. A percentile cutoff caps how many
+    tiles *can* be extreme -- at the 99th, only 1% of them -- but artifact coverage on a
+    real slide ranges from a few percent to a third, most of it background. A robust
+    cutoff instead follows the shape of each method's score distribution: it returns
+    nothing on a clean slide and scales up on a ruined one."""
+
+    min_methods_agreeing: int = 2
+    """Methods that must independently call a tile extreme before it is flagged.
+
+    Agreement rather than a quantile of the consensus, so that a genuinely clean slide
+    can return no flagged tiles at all -- a fixed quantile would make "1% of tiles are
+    outliers" true by construction. Clamped to the number of methods that ran."""
+
+    flag_max_fraction: float = 0.10
+    """Safety cap. If the rule would flag more than this share, only the worst are kept
+    and the truncation is disclosed, so a degenerate embedding cannot quietly condemn
+    half a slide."""
+
+    top_tiles: int = 50
+    """Worst tiles listed in the report. The exported table is never truncated."""
+
+    # --- Slides
+    per_slide_scores: bool = True
+    """Add each tile's percentile *within its own slide*. Cheap, and it is the column
+    to trust when staining or scanner differences dominate the embedding."""
+
+    min_tiles_per_slide: int = 20
+    """Slides smaller than this are grouped as undersized for slide-level statistics."""
+
+    max_slide_levels: int = 50
+    """Above this many slides the one-hot variance partition becomes unusably wide, so
+    a correlation ratio is reported instead."""
+
+    covariate_fdr_alpha: float = 0.05
+    """Benjamini-Hochberg level across the component-by-covariate grid."""
+
+    # --- Tile structure
+    n_tile_clusters: int = 8
+    """Mini-batch k-means partitions of the tiles. Hierarchical clustering is never
+    used on tiles: the condensed distance array alone is quadratic in tile count."""
+
+    tile_corr: bool = False
+    """Compute an explicit tile-by-tile correlation. Off by default because the
+    neighbour graph already built for the outlier score answers the same question more
+    cheaply and without a subsample."""
+
+    tile_corr_max_tiles: int = 20_000
+    """Tiles sampled for the tile-by-tile correlation."""
+
+    tile_corr_threshold: float = 0.95
+    """Minimum ``|r|`` for a retained tile pair. Must stay high: tiles from one slide
+    are mutually correlated, and a low floor turns the memory-bounded blocked path back
+    into a full pair list."""
+
+    tile_corr_top_k: int = 20
+    """Neighbours kept per tile regardless of the threshold."""
+
+    # --- Feature structure
+    feature_distance: ClusterDistance = "one_minus_abs"
+    """Embedding dimensions carry no sign semantics, so ``r = -0.9`` is as redundant
+    as ``r = 0.9``."""
+
+    feature_cluster_threshold: float = 0.4
+    """Correlation-distance cut defining a redundancy group."""
+
+    near_dead_variance_quantile: float = 0.01
+    """Dimensions below this variance quantile are reported as near-dead."""
+
+    # --- Embedding and spatial
+    embedding: Literal["auto", "umap", "tsne", "none"] = "auto"
+    """2-D layout of the tiles, coloured by outlier score and by cluster.
+
+    ``auto`` prefers UMAP and falls back to t-SNE, which is a normal outcome rather than
+    an error -- the report always states which was used.
+
+    This is the most expensive figure in the report by a wide margin, and its cost is
+    front-loaded in a way worth knowing about: UMAP runs through numba, so the first call
+    in a process pays roughly twelve seconds of JIT compilation before doing any work.
+    Measured here, that is ~12 s of compilation plus ~9 s for 3,000 tiles or ~24 s for
+    10,000, against about four seconds for the whole rest of the pipeline. Being seeded
+    for reproducibility also forces UMAP single-threaded. Set ``"none"`` to skip it; the
+    principal-component scatter answers a coarser version of the same question for free.
+
+    Above ``embedding_max_tiles`` a seeded subsample is used. And if ``umap-learn`` is not
+    installed, the t-SNE fallback is *declined* rather than attempted past roughly twelve
+    thousand tiles, because at that size it stops being slow and becomes a hang."""
+
+    embedding_max_tiles: int = 10_000
+    """Tiles sampled when an embedding is explicitly requested."""
+
+    spatial: bool = True
+    """Spatial diagnostics. Silently skipped, with a disclosure, when no tile
+    coordinates could be resolved."""
+
+    spatial_grid: int = 120
+    """Bins per side for the outlier-score heatmap in slide space."""
+
+    spatial_max_slides: int = 4
+    """Heatmap panels, taken from the slides with the most flagged tiles."""
+
+    spatial_neighbours: int = 8
+    """Neighbours defining the spatial weight matrix behind Moran's I."""
+
+
+@dataclass(frozen=True)
 class EDAConfig(ConfigBase):
     """Root configuration for a pipeline run.
 
@@ -494,6 +695,7 @@ class EDAConfig(ConfigBase):
     plotting: PlottingConfig = field(default_factory=PlottingConfig)
     report: ReportConfig = field(default_factory=ReportConfig)
     mrna: MRNAConfig = field(default_factory=MRNAConfig)
+    he: HEConfig = field(default_factory=HEConfig)
 
     steps: tuple[str, ...] | None = None
     """Explicit step whitelist. ``None`` runs the default pipeline for the entry point."""

@@ -20,7 +20,14 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-__all__ = ["CountMatrixTruth", "MixedFrameTruth", "count_matrix", "mixed_frame"]
+__all__ = [
+    "CountMatrixTruth",
+    "MixedFrameTruth",
+    "TileFeaturesTruth",
+    "count_matrix",
+    "mixed_frame",
+    "tile_features",
+]
 
 
 @dataclass
@@ -339,3 +346,269 @@ def count_matrix(
     )
 
     return (frame, metadata, truth) if with_truth else (frame, metadata)
+
+
+@dataclass
+class TileFeaturesTruth:
+    """Ground truth for :func:`tile_features`."""
+
+    tile_ids: list[str] = field(default_factory=list)
+    slide_ids: list[str] = field(default_factory=list)
+
+    blur_tiles: list[str] = field(default_factory=list)
+    """Tiles collapsed toward the global centroid with reduced variance: the blur
+    signature. The easiest artifact class, and the one any working detector must find."""
+
+    background_tiles: list[str] = field(default_factory=list)
+    """Whitespace tiles: a tight cluster at its own centroid with a small norm.
+    Because they form a *cluster*, a global distance sees a legitimate minor mode --
+    these are what the local method is in the ensemble for."""
+
+    pen_tiles: list[str] = field(default_factory=list)
+    """Pen-mark tiles: a large offset on a handful of dimensions only. Each individual
+    dimension stays inside its own distribution, so this is the class that justifies
+    multivariate detection over any per-dimension rule."""
+
+    fold_region_tiles: list[str] = field(default_factory=list)
+    """A spatially *contiguous* rectangle of corrupted tiles on one slide, the way a
+    tissue fold or pen stroke actually appears. Moran's I must call this clustered."""
+
+    scattered_artifact_tiles: list[str] = field(default_factory=list)
+    """Corrupted tiles at random positions on a *different* slide: the spatial negative
+    control. Moran's I must not call this clustered."""
+
+    batch_slide: str = ""
+    """A slide given a global embedding offset -- a whole-slide staining or scanner
+    effect. It must be found as a slide-level effect *without* its ordinary tiles being
+    individually flagged, which is what within-slide scoring exists to achieve."""
+
+    clean_slide: str = ""
+    """A slide with no planted artifacts. The false-positive ceiling is measured here;
+    without it a detector that flags everything would pass a recall test."""
+
+    tissue_clusters: dict[str, list[str]] = field(default_factory=dict)
+    """Tiles drawn from each latent tissue type. Tile clustering should recover them."""
+
+    dead_dimensions: list[str] = field(default_factory=list)
+    """Embedding dimensions given near-zero variance; must be reported as near-dead."""
+
+    random_metadata_column: str = "random_label"
+    """Associated with nothing. Any analysis reporting it as significant has a
+    false-positive problem."""
+
+    @property
+    def artifact_tiles(self) -> list[str]:
+        """Every planted artifact tile, deduplicated, in a stable order."""
+        seen: dict[str, None] = {}
+        for group in (
+            self.blur_tiles,
+            self.background_tiles,
+            self.pen_tiles,
+            self.fold_region_tiles,
+            self.scattered_artifact_tiles,
+        ):
+            for tile in group:
+                seen.setdefault(tile, None)
+        return list(seen)
+
+
+def tile_features(
+    n_tiles: int = 3_000,
+    n_features: int = 128,
+    n_slides: int = 4,
+    seed: int = 0,
+    *,
+    tile_id_style: str = "coords",
+    with_truth: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame] | tuple[pd.DataFrame, pd.DataFrame, TileFeaturesTruth]:
+    """Build a synthetic H&E tile-embedding matrix with per-tile metadata.
+
+    Each tile's embedding is a noisy linear mixture of a few latent tissue factors.
+    That is the structurally honest picture: a real foundation-model embedding has far
+    lower effective rank than its nominal dimension, and detection behaves differently
+    on low-rank data than on isotropic noise.
+
+    Tiles are laid out on a per-slide rectangular grid, so coordinates are real rather
+    than decorative and a spatially contiguous artifact can be planted.
+
+    Planted structure, all recorded in the returned :class:`TileFeaturesTruth`:
+
+    * **Three artifact classes** -- blur (collapsed toward the centroid), background
+      (a tight cluster of its own), and pen marks (a few dimensions shifted hard).
+      Each is designed to be caught by a different member of the ensemble.
+    * **A contiguous fold region** on one slide, and **scattered artifacts** on
+      another, so "clustered" and "not clustered" can both be asserted in one run.
+    * **A batch slide** with a global offset, plus a **clean slide** with nothing
+      planted, which is where the false-positive rate is measured.
+    * **Near-dead dimensions** with almost no variance.
+    * **A shuffled covariate** -- ``random_label``, associated with nothing.
+
+    Parameters
+    ----------
+    n_tiles, n_features, n_slides:
+        Matrix dimensions and cohort size. The default 128 features keeps the test
+        suite fast; real embeddings are 768-2048 wide and are exercised separately.
+    seed:
+        Seed for reproducibility.
+    tile_id_style:
+        How tile labels encode position, which selects the parsing branch under test.
+        ``"coords"`` gives ``slide1_x1280_y2560``, ``"grid"`` gives the ambiguous
+        ``slide1_12_34``, and ``"opaque"`` gives ``tile_00001`` -- no position at all,
+        so the spatial analysis must skip and say so.
+    with_truth:
+        Also return the :class:`TileFeaturesTruth`.
+
+    Returns
+    -------
+    features, metadata[, truth]
+        ``features`` is tiles x embedding dimensions; ``metadata`` is indexed by tile.
+    """
+    rng = np.random.default_rng(seed)
+    truth = TileFeaturesTruth()
+
+    if tile_id_style not in {"coords", "grid", "opaque"}:
+        raise ValueError(
+            f"tile_id_style must be 'coords', 'grid', or 'opaque', got {tile_id_style!r}"
+        )
+
+    slides = [f"slide{i + 1}" for i in range(n_slides)]
+    truth.batch_slide = slides[-1]
+    truth.clean_slide = slides[0]
+
+    # --- Layout: a near-square grid per slide, so a contiguous region is meaningful.
+    per_slide = n_tiles // n_slides
+    grid_width = max(2, int(np.ceil(np.sqrt(per_slide))))
+
+    slide_of: list[str] = []
+    grid_x: list[int] = []
+    grid_y: list[int] = []
+    for slide in slides:
+        for position in range(per_slide):
+            slide_of.append(slide)
+            grid_x.append(position % grid_width)
+            grid_y.append(position // grid_width)
+    n_tiles = len(slide_of)  # exact after the per-slide split
+
+    # --- Tile labels. The style decides which coordinate-parsing branch is exercised.
+    if tile_id_style == "coords":
+        tiles = [
+            f"{s}_x{x * 256}_y{y * 256}" for s, x, y in zip(slide_of, grid_x, grid_y, strict=True)
+        ]
+    elif tile_id_style == "grid":
+        tiles = [f"{s}_{x}_{y}" for s, x, y in zip(slide_of, grid_x, grid_y, strict=True)]
+    else:
+        tiles = [f"tile_{i:05d}" for i in range(n_tiles)]
+    truth.tile_ids = list(tiles)
+    truth.slide_ids = list(slide_of)
+
+    dimensions = [f"f{i:04d}" for i in range(n_features)]
+
+    # --- Latent tissue factors. Three types, unequal proportions, each with its own
+    #     loading vector: this is what gives the embedding its low effective rank.
+    n_types = 3
+    type_of = rng.choice(n_types, size=n_tiles, p=[0.5, 0.3, 0.2])
+    loadings = rng.normal(0.0, 1.0, size=(n_types, n_features))
+    centres = rng.normal(0.0, 2.0, size=(n_types, n_features))
+
+    values = centres[type_of] + loadings[type_of] * rng.normal(
+        0.0, 1.0, size=(n_tiles, 1)
+    ) + rng.normal(0.0, 0.35, size=(n_tiles, n_features))
+
+    for kind in range(n_types):
+        member = [tiles[i] for i in np.flatnonzero(type_of == kind)]
+        truth.tissue_clusters[f"tissue_{kind}"] = member
+
+    position = {tile: i for i, tile in enumerate(tiles)}
+    slide_rows = {slide: np.flatnonzero(np.asarray(slide_of) == slide) for slide in slides}
+
+    # Artifacts are never planted on the clean slide -- it is the control.
+    eligible = np.concatenate([slide_rows[s] for s in slides if s != truth.clean_slide])
+
+    def _take(pool: np.ndarray, count: int, exclude: set[int]) -> np.ndarray:
+        available = np.array([i for i in pool if i not in exclude], dtype=int)
+        count = min(count, len(available))
+        return rng.choice(available, size=count, replace=False) if count else available[:0]
+
+    used: set[int] = set()
+    global_centre = values.mean(axis=0)
+
+    # --- Blur: collapsed toward the global centroid, variance crushed. Ends up in a
+    #     region of feature space no real tissue occupies.
+    blur = _take(eligible, max(4, n_tiles // 120), used)
+    values[blur] = global_centre + 0.08 * (values[blur] - global_centre)
+    used.update(blur.tolist())
+    truth.blur_tiles = [tiles[i] for i in blur]
+
+    # --- Background: a tight cluster at its own remote centroid with a small norm.
+    background = _take(eligible, max(4, n_tiles // 120), used)
+    background_centre = global_centre + rng.normal(0.0, 1.0, size=n_features) * 9.0
+    values[background] = background_centre + rng.normal(
+        0.0, 0.12, size=(len(background), n_features)
+    )
+    used.update(background.tolist())
+    truth.background_tiles = [tiles[i] for i in background]
+
+    # --- Pen marks: a hard shift on a few dimensions only.
+    pen = _take(eligible, max(4, n_tiles // 150), used)
+    pen_dims = rng.choice(n_features, size=max(3, n_features // 40), replace=False)
+    values[np.ix_(pen, pen_dims)] += rng.normal(14.0, 1.0, size=(len(pen), len(pen_dims)))
+    used.update(pen.tolist())
+    truth.pen_tiles = [tiles[i] for i in pen]
+
+    # --- A contiguous fold region on one slide, and scattered artifacts on another.
+    #     Both are corrupted the same way, so only their *geometry* differs and the
+    #     spatial test cannot be passed by accident.
+    fold_slide = slides[1] if n_slides > 1 else slides[0]
+    scatter_slide = slides[2] if n_slides > 2 else fold_slide
+
+    def _corrupt(rows: np.ndarray) -> None:
+        values[rows] += rng.normal(0.0, 1.0, size=n_features) * 7.0
+        values[rows] += rng.normal(0.0, 0.4, size=(len(rows), n_features))
+
+    fold_rows = [
+        position[tiles[i]]
+        for i in slide_rows[fold_slide]
+        if 3 <= grid_x[i] < 3 + max(3, grid_width // 5)
+        and 3 <= grid_y[i] < 3 + max(3, grid_width // 5)
+    ]
+    fold_rows = np.array([i for i in fold_rows if i not in used], dtype=int)
+    if len(fold_rows):
+        _corrupt(fold_rows)
+        used.update(fold_rows.tolist())
+    truth.fold_region_tiles = [tiles[i] for i in fold_rows]
+
+    scattered = _take(slide_rows[scatter_slide], len(fold_rows) or 8, used)
+    if len(scattered):
+        _corrupt(scattered)
+        used.update(scattered.tolist())
+    truth.scattered_artifact_tiles = [tiles[i] for i in scattered]
+
+    # --- Whole-slide batch effect: every tile on one slide shifted together. Strong
+    #     enough to survive FDR across the PC grid -- a subtle one makes the test
+    #     assert nothing -- but a uniform shift, so no single tile stands out locally.
+    values[slide_rows[truth.batch_slide]] += rng.normal(0.0, 1.0, size=n_features) * 3.0
+
+    # --- Near-dead dimensions, which a real embedding usually has a few of.
+    dead = rng.choice(n_features, size=min(8, n_features // 8), replace=False)
+    values[:, dead] = 0.5 + rng.normal(0.0, 1e-4, size=(n_tiles, len(dead)))
+    truth.dead_dimensions = [dimensions[i] for i in sorted(dead)]
+
+    features = pd.DataFrame(values.astype(np.float32), index=tiles, columns=dimensions)
+    features.index.name = "tile_id"
+
+    metadata = pd.DataFrame(
+        {
+            "slide_id": slide_of,
+            "x": [x * 256 for x in grid_x],
+            "y": [y * 256 for y in grid_y],
+            "tissue_type": [f"tissue_{t}" for t in type_of],
+            # Shuffled independently of everything above: the false-positive control.
+            truth.random_metadata_column: rng.permutation(
+                ["a", "b", "c"] * (n_tiles // 3 + 1)
+            )[:n_tiles],
+        },
+        index=tiles,
+    )
+    metadata.index.name = "tile_id"
+
+    return (features, metadata, truth) if with_truth else (features, metadata)

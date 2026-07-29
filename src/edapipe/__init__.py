@@ -28,6 +28,7 @@ from edapipe.config import (
     CorrelationConfig,
     DistributionConfig,
     EDAConfig,
+    HEConfig,
     MissingnessConfig,
     MRNAConfig,
     OutlierConfig,
@@ -55,6 +56,7 @@ __all__ = [
     "EDAError",
     "EDAReport",
     "ExpressionMatrix",
+    "HEConfig",
     "MRNAConfig",
     "MRNAReport",
     "MemoryBudgetExceeded",
@@ -81,12 +83,17 @@ def __getattr__(name: str) -> object:
         from edapipe.core.pipeline import EDAReport
 
         return EDAReport
-    if name in {"MRNAReport", "ExpressionMatrix"}:
+    lazy = {
+        "MRNAReport": "edapipe.mrna.pipeline",
+        "ExpressionMatrix": "edapipe.mrna.expression",
+        "HEReport": "edapipe.he.pipeline",
+        "TileMatrix": "edapipe.he.tiles",
+    }
+    if name in lazy:
         import importlib
 
-        module = "edapipe.mrna.pipeline" if name == "MRNAReport" else "edapipe.mrna.expression"
-        return getattr(importlib.import_module(module), name)
+        return getattr(importlib.import_module(lazy[name]), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ += ["EDAReport", "ExpressionMatrix", "MRNAReport"]
+__all__ += ["EDAReport", "ExpressionMatrix", "HEReport", "MRNAReport", "TileMatrix"]

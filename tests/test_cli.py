@@ -27,6 +27,17 @@ def expression_files(tmp_path_factory):
     return directory / "counts.tsv", directory / "meta.csv"
 
 
+@pytest.fixture(scope="module")
+def tile_files(tmp_path_factory):
+    from edapipe.fixtures.synth import tile_features
+
+    directory = tmp_path_factory.mktemp("he")
+    features, metadata = tile_features(n_tiles=600, n_features=32)
+    features.to_csv(directory / "tiles.csv")
+    metadata.to_csv(directory / "tile_meta.csv")
+    return directory / "tiles.csv", directory / "tile_meta.csv"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -85,6 +96,56 @@ def test_mrna_subcommand_writes_a_report(expression_files, tmp_path):
     )
     assert code == 0
     assert "Expression QC" in output.read_text(encoding="utf-8")
+
+
+def test_he_subcommand_writes_a_report(tile_files, tmp_path):
+    features, metadata = tile_files
+    output = tmp_path / "he.html"
+    code = main(
+        ["he", str(features), "--metadata", str(metadata), "-o", str(output), "--no-plots", "-q"]
+    )
+    assert code == 0
+    assert "Outlier tiles and artifact detection" in output.read_text(encoding="utf-8")
+
+
+def test_he_scores_csv_is_written_only_when_asked(tile_files, tmp_path):
+    """The score table is the point of this mode, but it is still a side effect."""
+    features, metadata = tile_files
+
+    quiet = tmp_path / "quiet"
+    quiet.mkdir()
+    assert main(["he", str(features), "-o", str(quiet / "he.html"), "--no-plots", "-q"]) == 0
+    assert not list(quiet.glob("*.csv")), "a CSV was written without --scores-csv"
+
+    scores = tmp_path / "scores.csv"
+    code = main(
+        [
+            "he",
+            str(features),
+            "--metadata",
+            str(metadata),
+            "-o",
+            str(tmp_path / "he2.html"),
+            "--scores-csv",
+            str(scores),
+            "--no-plots",
+            "-q",
+        ]
+    )
+    assert code == 0
+    import pandas as pd
+
+    exported = pd.read_csv(scores, index_col=0)
+    assert len(exported) == 600, "the export must cover every tile, not the displayed head"
+    assert "outlier_score" in exported.columns
+
+
+def test_he_coordinate_flags_must_be_given_together(tile_files, tmp_path):
+    features, _ = tile_files
+    code = main(
+        ["he", str(features), "-o", str(tmp_path / "he.html"), "--x-column", "x", "--no-plots", "-q"]
+    )
+    assert code == 1, "one half of a coordinate pair should be rejected, not silently ignored"
 
 
 def test_demo_subcommand_needs_no_input(tmp_path):

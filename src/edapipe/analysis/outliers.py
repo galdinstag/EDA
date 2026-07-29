@@ -24,18 +24,19 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from edapipe.core.analyzer import BaseAnalyzer, RunContext
 from edapipe.core.dataset import Dataset
 from edapipe.core.result import AnalysisResult
 from edapipe.plotting import outlier_plots
+from edapipe.stats.outlier_multivariate import isolation_scores, mahalanobis_distances
 from edapipe.stats.outlier_rules import (
     iqr_outliers,
     modified_zscore_outliers,
     percentile_outliers,
     zscore_outliers,
 )
+from edapipe.utils.parallel import resolve_n_jobs
 
 __all__ = ["OutlierAnalyzer"]
 
@@ -202,64 +203,24 @@ class OutlierAnalyzer(BaseAnalyzer):
         table = pd.DataFrame(index=dataset.frame.index)
         table["complete"] = complete
 
-        mahalanobis, threshold = self._mahalanobis(filled, cfg)
+        mahalanobis, threshold = mahalanobis_distances(filled, alpha=cfg.mahalanobis_alpha)
         if mahalanobis is not None:
             table["mahalanobis"] = mahalanobis
             table["mahalanobis outlier"] = mahalanobis > threshold
             result.artifacts["mahalanobis_threshold"] = threshold
 
-        isolation = self._isolation_forest(filled, cfg, ctx)
+        isolation = isolation_scores(
+            filled,
+            contamination=cfg.isolation_contamination,
+            random_state=ctx.random_state,
+            n_jobs=resolve_n_jobs(ctx.config.runtime.n_jobs),
+        )
         if isolation is not None:
             table["isolation score"] = isolation
             # sklearn's convention: negative scores are the anomalous side.
             table["isolation outlier"] = isolation < 0
 
         return table if table.shape[1] > 1 else None
-
-    @staticmethod
-    def _mahalanobis(values: np.ndarray, cfg) -> tuple[np.ndarray | None, float]:
-        """Return Mahalanobis distances and the chi-squared cutoff.
-
-        Uses a Ledoit-Wolf shrunk covariance: the empirical covariance is singular
-        whenever features outnumber observations (and badly conditioned well before
-        that), which makes its inverse meaningless. Shrinkage keeps the estimate
-        invertible without needing the caller to choose a regularisation constant.
-        """
-        from sklearn.covariance import LedoitWolf
-
-        _n, p = values.shape
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                estimator = LedoitWolf(assume_centered=False).fit(values)
-            distances = np.sqrt(np.maximum(estimator.mahalanobis(values), 0.0))
-        except (ValueError, np.linalg.LinAlgError) as error:
-            logger.warning("Mahalanobis distance unavailable: %s", error)
-            return None, np.nan
-
-        # Under multivariate normality the squared distance is chi-squared with p
-        # degrees of freedom, which is where the cutoff comes from.
-        cutoff = float(np.sqrt(stats.chi2.ppf(1.0 - cfg.mahalanobis_alpha, df=p)))
-        return distances, cutoff
-
-    @staticmethod
-    def _isolation_forest(values: np.ndarray, cfg, ctx: RunContext) -> np.ndarray | None:
-        """Return isolation-forest decision scores, or ``None`` if unavailable."""
-        from sklearn.ensemble import IsolationForest
-
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                forest = IsolationForest(
-                    contamination=cfg.isolation_contamination,
-                    random_state=ctx.random_state,
-                    n_estimators=200,
-                    n_jobs=1,
-                ).fit(values)
-            return forest.decision_function(values)
-        except ValueError as error:
-            logger.warning("isolation forest unavailable: %s", error)
-            return None
 
     # -- Records --------------------------------------------------------------
 

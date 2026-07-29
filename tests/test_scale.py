@@ -120,3 +120,43 @@ def test_wide_schema_inference_is_not_quadratic():
     # seconds. The bound is loose so the test is about complexity, not the machine.
     assert elapsed < 60, f"inference took {elapsed:.1f}s, suggesting a per-column loop"
     print(f"\n500x20000 schema inference: {elapsed:.1f}s")
+
+
+@pytest.mark.slow
+def test_he_pipeline_survives_a_realistic_tile_cohort():
+    """A full H&E run at the scale this mode is aimed at: 50,000 tiles x 768 features.
+
+    The three hazards this guards against are all silent rather than loud. The tile-tile
+    correlation would allocate roughly thirty gigabytes if it ever took the dense path;
+    hierarchical clustering of tiles would allocate ten; and the t-SNE fallback would
+    simply not finish. None of them raises -- the run just stops being usable -- so the
+    assertion is on wall clock and peak memory, with the budget pinned so the numbers
+    mean the same thing on any machine.
+    """
+    from edapipe.fixtures.synth import tile_features
+    from edapipe.he.pipeline import HEReport
+
+    features, metadata = tile_features(n_tiles=50_000, n_features=768, n_slides=10)
+    assert features.shape == (50_000, 768)
+
+    before = _peak_rss_gib()
+    started = time.perf_counter()
+    report = HEReport(
+        features,
+        metadata=metadata,
+        config={
+            "plotting": {"enabled": False},
+            "runtime": {"memory_budget_gb": 8.0, "progress": False},
+            "report": {"timestamp": "2026-01-01 00:00"},
+        },
+    ).run()
+    elapsed = time.perf_counter() - started
+    growth = _peak_rss_gib() - before
+
+    print(f"\n50,000 x 768: {elapsed:.1f}s, peak RSS grew {growth:.2f} GiB")
+
+    assert report.failed_steps == [], f"steps failed at scale: {report.failed_steps}"
+    scores = report.artifact("tile_scores")
+    assert len(scores) == 50_000, "every tile must be scored, not a subsample"
+    assert scores["outlier_score"].between(0.0, 1.0).all()
+    assert elapsed < 900.0, f"took {elapsed:.0f}s, far longer than the budget"
