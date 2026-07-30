@@ -10,6 +10,7 @@ from edapipe import EDAReport
 from edapipe.analysis.overview import OverviewAnalyzer
 from edapipe.core.analyzer import BaseAnalyzer, RunContext
 from edapipe.core.dataset import Dataset
+from edapipe.core.errors import SchemaError
 from edapipe.core.pipeline import Pipeline
 from edapipe.core.result import AnalysisResult
 
@@ -192,6 +193,41 @@ def test_degenerate_inputs_produce_a_report_rather_than_an_exception(frame, fast
     outcome = EDAReport(frame, config=fast_config).run()
     assert outcome.failed_steps == [], f"failed on {frame.shape}: {outcome.failed_steps}"
     assert outcome.to_html()
+
+
+def test_non_string_column_labels_do_not_break_the_numeric_block(fast_config):
+    """`pd.DataFrame(array)` labels its columns with integers, and that must just work.
+
+    Schema inference keys every profile by ``str(name)``, so unless the frame's labels
+    are normalised to match, the schema names nothing the frame contains and the first
+    step to ask for the numeric block dies with an opaque ``KeyError``. This is the most
+    ordinary input there is -- a frame built straight from an array -- and it once failed
+    five of the six generic steps.
+    """
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(60, 5)))
+    assert not any(isinstance(c, str) for c in frame.columns), "fixture must be non-string"
+
+    outcome = EDAReport(frame, config=fast_config).run()
+    assert outcome.failed_steps == []
+    names, values = outcome.dataset.numeric_matrix()
+    assert names == ["0", "1", "2", "3", "4"]
+    assert values.shape == (60, 5)
+
+
+def test_column_labels_that_collide_as_text_are_refused():
+    """Renaming would fuse two distinct columns under one ambiguous label."""
+    frame = pd.DataFrame({1: [1.0, 2.0], "1": [3.0, 4.0]})
+    with pytest.raises(SchemaError, match="collide"):
+        Dataset(frame)
+
+
+def test_normalising_labels_leaves_the_caller_frame_alone():
+    """A Dataset describes a frame; it does not get to rename the caller's columns."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(5, 3)))
+    Dataset(frame, name="t")
+    assert list(frame.columns) == [0, 1, 2]
 
 
 def test_config_selects_a_subset_of_steps(mixed, fast_config):

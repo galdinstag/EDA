@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
+from edapipe.core.errors import SchemaError
 from edapipe.core.schema import ColumnKind, DataSchema, infer_schema
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -64,12 +65,45 @@ class Dataset:
     def __post_init__(self) -> None:
         if not isinstance(self.frame, pd.DataFrame):
             raise TypeError(f"Dataset needs a DataFrame, got {type(self.frame).__name__}")
+        self._normalise_column_names()
         if self.schema is None:
             self.schema = infer_schema(
                 self.frame, self.schema_config, assume_numeric=self.assume_numeric
             )
         if self.metadata is not None:
             self._align_metadata()
+
+    def _normalise_column_names(self) -> None:
+        """Coerce column labels to strings, so the frame and its schema agree.
+
+        Schema inference keys every profile by ``str(name)`` and the report renders names
+        as text, so a frame whose labels are *not* strings ends up with a schema that
+        matches nothing in the frame -- and every ``frame[names]`` lookup raises
+        ``KeyError: None of [...] are in the [columns]`` from deep inside a later step.
+
+        This is not an exotic input. ``pd.DataFrame(array)`` labels its columns with
+        integers, which is the usual shape of an embedding matrix, and a Parquet file that
+        stored those labels as ``"0"``..``"767"`` hands them back as integers again on
+        read. Renaming once here is what keeps the two representations in step.
+        """
+        columns = self.frame.columns
+        if all(type(c) is str for c in columns):
+            return
+
+        renamed = [str(c) for c in columns]
+        seen: dict[str, int] = {}
+        for name in renamed:
+            seen[name] = seen.get(name, 0) + 1
+        duplicates = {name for name, count in seen.items() if count > 1}
+        if duplicates:
+            # Both `1` and `"1"` present, say. Renaming would fuse two distinct columns
+            # under one ambiguous label, which is worse than refusing.
+            raise SchemaError(
+                f"column label(s) {sorted(duplicates)[:5]} collide once converted to "
+                f"text, which is how column names are keyed throughout. Rename them to "
+                f"distinct strings before analysing."
+            )
+        self.frame = self.frame.set_axis(renamed, axis=1)
 
     def _align_metadata(self) -> None:
         """Reindex metadata onto the frame's index, warning about any shortfall.
